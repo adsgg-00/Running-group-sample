@@ -5,6 +5,7 @@ import gzip
 import json
 import re
 import sqlite3
+import statistics
 import traceback
 import uuid
 from datetime import date, datetime, timedelta
@@ -570,11 +571,15 @@ def parse_fit_laps(data, activity_type):
         if not start or not seconds or (seconds < 3 and dist < 20):
             continue  # 結束時多按到一下的空圈
         end = start + timedelta(seconds=m.get("total_elapsed_time") or seconds)
-        hrs = [r["heart_rate"] for r in records if start <= r["timestamp"] <= end and r.get("heart_rate")]
+        inside = [r for r in records if start <= r["timestamp"] <= end]
+        hrs = [r["heart_rate"] for r in inside if r.get("heart_rate")]
+        # 手錶算的單圈平均步頻會混進起跑和停下的瞬間，短間歇會低很多，改用逐點資料的中位數
+        cads = [r["cadence"] + (r.get("fractional_cadence") or 0) for r in inside if r.get("cadence")]
         laps.append({"seconds": seconds, "distance_m": dist,
                      "avg_hr": m.get("avg_heart_rate"), "max_hr": m.get("max_heart_rate"),
                      "end_hr": hrs[-1] if hrs else None,
-                     "cadence": spm(m.get("avg_cadence"), m.get("avg_fractional_cadence"))})
+                     "cadence": spm(statistics.median(cads)) if cads
+                     else spm(m.get("avg_cadence"), m.get("avg_fractional_cadence"))})
     if len(laps) > 1:
         return {"source": "watch", "laps": laps}
     laps = km_splits(records, spm)
@@ -618,10 +623,19 @@ def icu_auto_laps(icu_id, activity_type):
     return {"source": "auto", "laps": [lap for lap in laps if lap["seconds"]]}
 
 
+LAPS_VERSION = 2  # 每圈的算法有改就加 1，舊的快取會自動重抓
+
+
+def cached_laps(row):
+    raw = json.loads(row["laps_json"]) if row["laps_json"] else None
+    return raw if raw and raw.get("v") == LAPS_VERSION else None
+
+
 def ensure_laps(conn, row):
     """取得每圈原始資料並快取；暫時抓不到時回傳 None 且不快取，下次再試"""
-    if row["laps_json"]:
-        return json.loads(row["laps_json"])
+    cached = cached_laps(row)
+    if cached:
+        return cached
     if row["source"] != "garmin" or not row["icu_id"] or not INTERVALS_API_KEY:
         return None
     try:
@@ -630,6 +644,7 @@ def ensure_laps(conn, row):
     except Exception as e:  # 每圈資料是附加資訊，失敗不能影響活動的其他內容
         print(f"每圈資料讀取失敗（{row['id']}）：{type(e).__name__}: {e}")
         return None
+    raw["v"] = LAPS_VERSION
     conn.execute("UPDATE workouts SET laps_json = ? WHERE id = ?", (json.dumps(raw), row["id"]))
     conn.commit()
     return raw
@@ -1064,6 +1079,9 @@ def build_context_text():
             kind = ""
             if split and sum(split):
                 kind = "（高強度）" if split[2] / sum(split) >= 0.3 else "（輕鬆）" if split[0] / sum(split) >= 0.7 else "（中強度）"
+            table = lap_table(cached_laps(r))
+            if table and table["interval"]:
+                kind = f"（間歇 {table['reps']} 趟）"  # 短間歇心率來不及上升，只看心率區間會誤判成輕鬆
             lines.append(f"- {a['date'][:10]} {a['type']}{kind} 「{a['title']}」 {a['dist']} km，"
                          f"配速 {a['pace']}/km，平均心率 {a['hr']}"
                          + (f"，步頻 {a['cadence']} spm" if a["cadence"] else "")
@@ -1512,6 +1530,12 @@ def claude_context():
     except ValueError:
         raise UserFacingError("日期格式錯誤")
     conn = get_db()
+    # 先備妥近 3 週的每圈資料，近況才分得出哪幾天是間歇；抓不到就停，不要一筆一筆等到逾時
+    for r in conn.execute("SELECT * FROM workouts WHERE date(start_local) >= ? AND source = 'garmin' "
+                          f"AND distance_m >= 500 AND {RUN_FILTER} ORDER BY start_local DESC LIMIT 15",
+                          ((today - timedelta(days=21)).isoformat(), *RUN_TYPES)).fetchall():
+        if ensure_laps(conn, r) is None:
+            break
     upcoming = plans_between(conn, today.isoformat(), (today + timedelta(days=PLAN_DAYS - 1)).isoformat())
     plan_lines = [f"- {p['date']} 週{WEEKDAY_CHARS[date.fromisoformat(p['date']).weekday()]} "
                   f"{PLAN_KINDS[p['kind']]}：{plan_text(p)}" for p in upcoming]
