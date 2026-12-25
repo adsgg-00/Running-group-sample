@@ -433,6 +433,9 @@
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-1">
                     <h4 class="fw-bold mb-0"><i class="fa-solid fa-calendar-check me-2" style="color: var(--r-purple);"></i>我的課表</h4>
                     <div class="d-flex flex-wrap gap-2">
+                        <button type="button" class="btn btn-outline-light rounded-pill px-4 fw-bold" onclick="openPastePlan()">
+                            <i class="fa-regular fa-paste me-2"></i>貼上 Claude 課表
+                        </button>
                         <button type="button" class="btn btn-outline-light rounded-pill px-4 fw-bold" onclick="openPlanModal()">
                             <i class="fa-solid fa-plus me-2"></i>新增課表
                         </button>
@@ -611,6 +614,20 @@
                     <p class="small text-muted mt-2 mb-0">不包含 GPS 路線。活動名稱可能有行政區，不想分享的內容可以先刪掉再複製。</p>
                 </div>
                 <div class="modal-footer border-top border-secondary"><button type="button" class="btn btn-outline-secondary rounded-pill" data-bs-dismiss="modal">關閉</button><button type="button" class="btn btn-r-primary px-4" onclick="copyClaudeText()">複製</button></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="pastePlanModal" tabindex="-1" aria-labelledby="pastePlanTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
+            <div class="modal-content modal-content-dark shadow-lg">
+                <div class="modal-header border-bottom border-secondary"><h5 class="modal-title fw-bold" id="pastePlanTitle">貼上 Claude 課表</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="關閉"></button></div>
+                <div class="modal-body">
+                    <p class="small mb-2">和 Claude 討論完後說「輸出課表」，再把它回覆的程式碼貼在這裡。</p>
+                    <textarea class="form-control" id="paste-plan-text" rows="10" style="font-size: 0.8rem;" aria-label="Claude 的課表"></textarea>
+                    <p class="small text-danger mt-2 mb-0" id="paste-plan-error" style="white-space: pre-line;" role="alert"></p>
+                </div>
+                <div class="modal-footer border-top border-secondary"><button type="button" class="btn btn-outline-secondary rounded-pill" data-bs-dismiss="modal">取消</button><button type="button" class="btn btn-r-primary px-4" onclick="previewPastedPlan()">預覽</button></div>
             </div>
         </div>
     </div>
@@ -1531,6 +1548,31 @@
             }
         }
 
+        function openPastePlan() {
+            document.getElementById('paste-plan-text').value = '';
+            document.getElementById('paste-plan-error').innerText = '';
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('pastePlanModal')).show();
+        }
+
+        async function previewPastedPlan() {
+            const err = document.getElementById('paste-plan-error');
+            err.innerText = '';
+            try {
+                aiPreview = await api('/api/plan/parse', { method: 'POST', body: JSON.stringify({ text: document.getElementById('paste-plan-text').value }) });
+            } catch (e) { err.innerText = e.message; return; }
+            // 等視窗關好再捲到預覽，否則捲動會被視窗擋住
+            const el = document.getElementById('pastePlanModal');
+            el.addEventListener('hidden.bs.modal', () => renderPreview('Claude 課表預覽', `共 ${aiPreview.days.length} 天，確認後按「套用到我的課表」才會儲存`), { once: true });
+            bootstrap.Modal.getInstance(el).hide();
+        }
+
+        // 分段會照這個內容傳到手錶，預覽時列出來讓使用者確認
+        function stepsText(steps) {
+            return (steps || []).map(s => s.repeat
+                ? `${s.repeat} 趟（${stepsText(s.steps)}）`
+                : [s.label, s.distance_km ? `${s.distance_km} km` : `${s.duration_min} 分鐘`, s.pace ? `${s.pace}/km` : s.hr_zone ? `Z${s.hr_zone}` : ''].filter(Boolean).join(' ')).join(' → ');
+        }
+
         function triggerPlanGeneration() { generatePlan(); }
 
         async function renderPreview(title, subtitle) {
@@ -1547,7 +1589,8 @@
                         const l = planDateLabel(p.date);
                         return `<div class="daily-workout">
                             <div><div class="day-name">${l.day} ${l.weekday}</div>${planIcon(p.kind)}</div>
-                            <div><div class="workout-type">${esc(p.title)}</div><div class="workout-details">${esc([planMeta(p), p.details].filter(Boolean).join('｜'))}</div></div>
+                            <div><div class="workout-type">${esc(p.title)}</div><div class="workout-details">${esc([planMeta(p), p.details].filter(Boolean).join('｜'))}</div>
+                                ${p.steps ? `<div class="workout-details"><i class="fa-solid fa-stopwatch me-1"></i>${esc(stepsText(p.steps))}</div>` : ''}</div>
                         </div>`;
                     }).join('')}</div>
                 </div>`;
@@ -1556,6 +1599,7 @@
             // 套用會取代同一段日期已有的課表，先提醒
             let existing = [];
             try { existing = await api(`/api/plan?oldest=${days[0].date}&newest=${days[days.length - 1].date}`); } catch (_) { /* 只影響提醒 */ }
+            existing = existing.filter(p => days.some(d => d.date === p.date));
             document.getElementById('plan-conflict').innerHTML = existing.length
                 ? `<i class="fa-solid fa-triangle-exclamation me-1"></i>套用後會取代 ${planDateLabel(days[0].date).day}–${planDateLabel(days[days.length - 1].date).day} 已有的 ${existing.length} 筆課表（包含手動輸入的）。`
                 : '';
@@ -1573,7 +1617,7 @@
                 const r = await api('/api/plan/apply', { method: 'POST', body: JSON.stringify({ days: aiPreview.days }) });
                 resetGenerator();
                 await refreshPlanViews();
-                flashPlan(`已套用 AI 課表：${planDateLabel(r.start).day}–${planDateLabel(r.end).day}，共 ${r.saved} 天`);
+                flashPlan(`已套用課表：${planDateLabel(r.start).day}–${planDateLabel(r.end).day}，共 ${r.saved} 天`);
                 const card = document.getElementById('my-plan-card');
                 window.scrollTo({ top: card.getBoundingClientRect().top + window.scrollY - 80, behavior: 'smooth' });
             } catch (e) {

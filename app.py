@@ -1210,6 +1210,24 @@ PACE_RE = re.compile(r"^\d{1,2}:[0-5]\d(-\d{1,2}:[0-5]\d)?$")
 WEEKDAY_CHARS = "一二三四五六日"
 
 
+# 課表 JSON 格式：AI 產生課表和「複製給 Claude」共用
+PLAN_EXAMPLE = """{"days": [
+  {"date": "2026-11-20", "kind": "easy", "title": "輕鬆跑", "distance_km": 8, "duration_min": 52,
+    "details": "8 km 輕鬆跑，配速 6:20-6:40/km，心率維持 Z2",
+    "steps": [{"label": "輕鬆跑", "distance_km": 8, "hr_zone": 2}]},
+  {"date": "2026-11-21", "kind": "interval", "title": "800m 間歇", "distance_km": 8.6, "duration_min": 50,
+    "details": "暖身 2 km、800m × 6 配速 4:25-4:35、每趟間慢跑 400m、緩和 2 km",
+    "steps": [{"label": "暖身", "distance_km": 2, "hr_zone": 2},
+              {"repeat": 6, "steps": [{"label": "快跑", "distance_km": 0.8, "pace": "4:25-4:35"},
+                                       {"label": "恢復", "distance_km": 0.4, "hr_zone": 1}]},
+              {"label": "緩和", "distance_km": 2, "hr_zone": 1}]},
+  {"date": "2026-11-22", "kind": "rest", "title": "休息", "details": "完全休息或輕度伸展", "steps": []}
+]}"""
+PLAN_STEP_RULES = """- 每一步要有 distance_km 或 duration_min；強度用 pace（每公里配速，寫成 "分:秒-分:秒"）或 hr_zone（1–5）擇一。
+- repeat 只能用在最外層，裡面放每一趟的步驟。
+- distance_km、duration_min 是整堂課的總量；details 用一句話寫清楚內容。"""
+
+
 def positive(value, upper):
     try:
         value = float(value)
@@ -1242,8 +1260,8 @@ def normalize_steps(raw, depth=0):
         if dist:
             step["distance_km"] = round(dist, 2)
         else:
-            step["duration_min"] = round(dur, 1)
-        pace = str(s.get("pace") or "").replace(" ", "")
+            step["duration_min"] = round(dur, 2)  # 45 秒是 0.75，只留一位小數會變 48 秒
+        pace = re.sub(r"[–—~～]", "-", str(s.get("pace") or "").replace(" ", ""))
         if PACE_RE.match(pace):
             step["pace"] = pace
         else:
@@ -1264,7 +1282,8 @@ def normalize_plan_item(item, source):
         day = date.fromisoformat(str(item.get("date") or "")[:10])
     except ValueError:
         return None
-    kind = item.get("kind") if item.get("kind") in PLAN_KINDS else "other"
+    kind = str(item.get("kind"))
+    kind = kind if kind in PLAN_KINDS else "other"
     rest = kind == "rest"
     dist = None if rest else positive(item.get("distance_km"), 100)
     dur = None if rest else positive(item.get("duration_min"), 600)
@@ -1367,6 +1386,71 @@ def delete_plan(pid):
         except (UserFacingError, requests.RequestException, ValueError):
             removed = False
     return jsonify({"deleted": pid, "removed_from_watch": removed})
+
+
+def step_problems(raw, kept):
+    """normalize_steps 會略過看不懂的步驟；貼上的課表不能默默少一段，所以逐層比對"""
+    if raw in (None, []):
+        return []
+    if not isinstance(raw, list) or len(raw) != len(kept or []):
+        return ["有訓練步驟看不懂（每一步要有距離或時間，重複要 2–30 次）"]
+    problems = []
+    for r, k in zip(raw, kept):
+        if "repeat" in r:
+            problems += step_problems(r.get("steps"), k["steps"])
+        elif (r.get("pace") and "pace" not in k) or (r.get("hr_zone") and not r.get("pace") and "hr_zone" not in k):
+            problems.append(f"「{k['label']}」的配速或心率區間格式不對")
+    return problems
+
+
+def parse_pasted_plan(text, today):
+    """Claude 回覆的文字 → 課表清單。有任何一筆有問題就整份退回並說明，避免只存到一部分"""
+    data = None
+    for candidate in (text, re.sub("[“”]", '"', text)):  # 手機可能把引號換成彎引號
+        try:
+            data = extract_json(candidate)
+            break
+        except UserFacingError:
+            continue
+    if isinstance(data, dict):
+        data = data.get("days") if "days" in data else [data]
+    if not isinstance(data, list) or not data:
+        raise UserFacingError("找不到課表。請跟 Claude 說「輸出課表」，再把它回覆的整段程式碼貼上來")
+
+    last = today + timedelta(days=PLAN_DAYS - 1)
+    items, problems = {}, []
+    for n, raw in enumerate(data, 1):
+        item = normalize_plan_item(raw, "ai")
+        if not item:
+            problems.append(f"第 {n} 筆的日期格式不對")
+            continue
+        day, found = item["date"], []
+        if not today.isoformat() <= day <= last.isoformat():
+            found.append(f"日期不在 {today.isoformat()} 到 {last.isoformat()} 之間")
+        if day in items:
+            found.append("同一天出現兩筆")
+        if str(raw.get("kind")) not in PLAN_KINDS:
+            found.append(f"不認得的類型「{str(raw.get('kind'))[:20]}」")
+        if item["kind"] != "rest":
+            for key, name in (("distance_km", "距離"), ("duration_min", "時間")):
+                if raw.get(key) not in (None, "", 0) and not item[key]:
+                    found.append(f"{name}不合理")
+            found += step_problems(raw.get("steps"), item["steps"])
+        items[day] = item
+        problems += [f"{day}：{p}" for p in dict.fromkeys(found)]
+    if problems:
+        raise UserFacingError("課表有問題，請把這段訊息貼給 Claude 修正：\n" + "\n".join(problems[:10]))
+    return [items[d] for d in sorted(items)]
+
+
+@app.route("/api/plan/parse", methods=["POST"])
+def parse_plan():
+    """只檢查和預覽，使用者按「套用」才會存進課表"""
+    body = request.get_json(silent=True)
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise UserFacingError("請先貼上 Claude 的課表")
+    return jsonify({"days": parse_pasted_plan(text, date.today())})
 
 
 @app.route("/api/plan/apply", methods=["POST"])
@@ -1522,6 +1606,21 @@ def day_text(conn, day):
     return "\n".join(lines)
 
 
+def plan_format_text(today):
+    """告訴 Claude 課表要怎麼輸出，才能貼回網站"""
+    example = PLAN_EXAMPLE
+    for i, old in enumerate(("2026-11-20", "2026-11-21", "2026-11-22"), 1):
+        example = example.replace(old, (today + timedelta(days=i)).isoformat())
+    return f"""【輸出課表的格式】
+先和我討論，不要直接輸出課表。等我說「輸出課表」時，把討論好的內容寫成一個 JSON 程式碼區塊，我會貼回網站再傳到手錶。格式（內容只是範例）：
+{example}
+- 只列出要新增或修改的日期，每天最多一筆，沒列出的日子不會變動。日期限 {today.isoformat()} 到 {(today + timedelta(days=PLAN_DAYS - 1)).isoformat()}。
+- kind 只能是 {"、".join(PLAN_KINDS)} 其中之一。
+{PLAN_STEP_RULES}
+- 站著或走路休息用 duration_min，例如 90 秒寫 1.5，不用寫強度。
+- 數字欄位只寫數字，不要加單位或註解。"""
+
+
 @app.route("/api/claude/context", methods=["GET"])
 def claude_context():
     today = date.today()
@@ -1544,6 +1643,7 @@ def claude_context():
         day_text(conn, day),
         "【我的近況】\n" + build_context_text(),
         f"【今天起 {PLAN_DAYS} 天的課表】\n" + ("\n".join(plan_lines) or "還沒有安排"),
+        plan_format_text(today),
     ])
     return jsonify({"date": day, "text": text})
 
@@ -1572,24 +1672,11 @@ def generate_plan():
     system = f"""你是專業的跑步教練，用繁體中文回答。你會根據跑者「目前真實的訓練狀態」排課表，而不是套用通用模板。
 {COACH_RULES}
 請為使用者列出的每一個日期各排一筆課表，只回傳 JSON 物件，格式：
-{{"days": [
-  {{"date": "2026-11-20", "kind": "easy", "title": "輕鬆跑", "distance_km": 8, "duration_min": 52,
-    "details": "8 km 輕鬆跑，配速 6:20-6:40/km，心率維持 Z2",
-    "steps": [{{"label": "輕鬆跑", "distance_km": 8, "hr_zone": 2}}]}},
-  {{"date": "2026-11-21", "kind": "interval", "title": "800m 間歇", "distance_km": 8.6, "duration_min": 50,
-    "details": "暖身 2 km、800m × 6 配速 4:25-4:35、每趟間慢跑 400m、緩和 2 km",
-    "steps": [{{"label": "暖身", "distance_km": 2, "hr_zone": 2}},
-              {{"repeat": 6, "steps": [{{"label": "快跑", "distance_km": 0.8, "pace": "4:25-4:35"}},
-                                       {{"label": "恢復", "distance_km": 0.4, "hr_zone": 1}}]}},
-              {{"label": "緩和", "distance_km": 2, "hr_zone": 1}}]}},
-  {{"date": "2026-11-22", "kind": "rest", "title": "休息", "details": "完全休息或輕度伸展", "steps": []}}
-]}}
+{PLAN_EXAMPLE}
 規則：
 - kind 只能是 rest、easy、recovery、long、tempo、interval、race、cross 其中之一。
 - 每一個列出的日期都要剛好一筆；標示「休息日」的日期一律 kind 為 rest。
-- 每一步要有 distance_km 或 duration_min；強度用 pace（每公里配速，寫成 "分:秒-分:秒"）或 hr_zone（1–5）擇一。
-- repeat 只能用在最外層，裡面放每一趟的步驟。
-- distance_km、duration_min 是整堂課的總量；details 用一句話寫清楚內容。
+{PLAN_STEP_RULES}
 - 配速要依據跑者近期實際配速推算，跑量循序漸進，遵守上面的判斷原則。"""
     user = f"""目標：{goal_race}
 期望：{goal_time}
