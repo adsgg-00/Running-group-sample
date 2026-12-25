@@ -18,6 +18,8 @@
 | **Garmin 資料同步** | 透過 intervals.icu API 同步跑步活動與每日恢復數據（靜息心率、睡眠等）；第一次同步抓取過去一年資料，之後抓最近 30 天 |
 | **訓練總覽** | 本週訓練、近 7 天跑量、訓練負荷、體能與疲勞狀態 |
 | **活動紀錄** | 活動列表與單筆詳細資料；支援手動新增與 Garmin CSV 匯入 |
+| **每圈與間歇分析** | 讀取手錶原始 FIT 檔的計圈，自動辨識間歇，列出每趟配速、心率、步頻與休息 |
+| **複製給 Claude** | 將當天訓練、近況與課表整理成文字，貼到 Claude 討論 |
 | **每日感受紀錄** | 記錄當天主觀狀態，作為 AI 判斷依據 |
 | **AI 每日教練** | 綜合近期訓練、恢復數據與主觀感受，產生今日訓練建議 |
 | **AI 課表生成** | 依近 4 週跑量與恢復狀況，產生個人化訓練課表 |
@@ -57,7 +59,8 @@ Garmin 手錶 → Garmin Connect → intervals.icu ⇄ Flask 後端（app.py）�
 | POST | `/api/sync` | 從 intervals.icu 同步活動與恢復數據 |
 | POST | `/api/import/garmin-csv` | 匯入 Garmin CSV |
 | GET／POST | `/api/workouts` | 取得／新增活動紀錄 |
-| GET | `/api/workouts/<id>/detail` | 單筆活動詳細資料 |
+| GET | `/api/workouts/<id>/detail` | 單筆活動詳細資料與每圈資料 |
+| GET | `/api/claude/context?date=` | 給 Claude 的訓練摘要文字 |
 | GET | `/api/stats` | 訓練統計與身體狀態 |
 | POST | `/api/checkin` | 儲存每日感受 |
 | POST | `/api/coach/today` | AI 每日教練建議 |
