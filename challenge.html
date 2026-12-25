@@ -613,7 +613,7 @@
         // ==========================================
         // 0. 共用設定
         // ==========================================
-        const API = 'http://127.0.0.1:5000';
+        const API = '';   // 網頁和 API 都由 app.py 提供，用相對路徑即可
         let globalActivities = [];   // 從後端資料庫載入，不再只存在瀏覽器記憶體
 
         const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1516,7 +1516,7 @@
                 console.error(e);
                 setDeviceStatus('<i class="fa-solid fa-circle-xmark text-danger"></i> 後端未啟動');
                 document.getElementById('records-container').innerHTML =
-                    '<div class="p-5 text-center"><p class="fw-bold mb-1">連不到後端</p><p class="small mb-0">請在專案資料夾執行 python app.py，再重新整理頁面。</p></div>';
+                    '<div class="p-5 text-center"><p class="fw-bold mb-1">連不到後端</p><p class="small mb-0">請在專案資料夾執行 python app.py，再用瀏覽器開啟 http://127.0.0.1:5000（不要直接雙擊 HTML 檔）。</p></div>';
             }
         });
     </script>

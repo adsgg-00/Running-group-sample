@@ -10,8 +10,7 @@ from datetime import date, datetime, timedelta
 
 import groq
 import requests
-from flask import Flask, jsonify, request, g
-from flask_cors import CORS
+from flask import Flask, abort, jsonify, request, g, send_from_directory
 from werkzeug.exceptions import HTTPException
 from dotenv import load_dotenv
 from groq import Groq
@@ -31,10 +30,13 @@ ICU_BASE = "https://intervals.icu/api/v1"
 
 RUN_TYPES = ("Run", "TrailRun", "VirtualRun", "TreadmillRun")
 
-app = Flask(__name__)
-CORS(app)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+IMAGE_DIR = os.path.join(BASE_DIR, "image")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
 
-DATABASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "running.db")
+app = Flask(__name__, static_folder=None)  # 不用預設的 static 路由，能讀的檔案只有下面列出的
+
+DATABASE = os.path.join(BASE_DIR, "running.db")
 
 
 # ==========================================
@@ -151,6 +153,27 @@ def handle_unexpected(e):
         return jsonify({"error": e.description}), e.code
     traceback.print_exc()
     return jsonify({"error": f"伺服器錯誤：{e}"}), 500
+
+
+# ==========================================
+# 網頁檔案：只提供這兩頁和 image 裡的圖片，不可以開放整個資料夾（裡面有 .env 和 running.db）
+# ==========================================
+@app.route("/", methods=["GET"])
+@app.route("/index.html", methods=["GET"])
+def index_page():
+    return send_from_directory(BASE_DIR, "index.html")
+
+
+@app.route("/challenge.html", methods=["GET"])
+def challenge_page():
+    return send_from_directory(BASE_DIR, "challenge.html")
+
+
+@app.route("/image/<filename>", methods=["GET"])
+def image_file(filename):
+    if not filename.lower().endswith(IMAGE_EXTS):
+        abort(404)
+    return send_from_directory(IMAGE_DIR, filename)
 
 
 # ==========================================
