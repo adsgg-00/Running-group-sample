@@ -1466,6 +1466,64 @@ def sync_plan_route():
     return jsonify(sync_plans(get_db(), today.isoformat(), (today + timedelta(days=PLAN_DAYS - 1)).isoformat()))
 
 
+# ==========================================
+# 複製給 Claude：把某天的訓練、近況和課表整理成一段文字（不含 GPS 路線）
+# ==========================================
+def laps_text(table):
+    cols = [("趟" if table["interval"] else "圈", "label"), ("距離km", "dist"), ("時間", "time"), ("配速/km", "pace")]
+    cols += [] if table["interval"] else [("平均心率", "avg_hr")]
+    cols += [("最高心率", "max_hr"), ("步頻", "cadence")]
+    cols += [("休息", "rest"), ("休息結束心率", "rest_end_hr")] if table["interval"] else []
+    head = f"間歇 {table['reps']} 趟" if table["interval"] else "每圈"
+    lines = [f"{head}（{table['source_label']}）", "| " + " | ".join(name for name, _ in cols) + " |",
+             "|" + "---|" * len(cols)]
+    for r in table["rows"]:
+        lines.append("| " + " | ".join(str(r[key]) if r[key] is not None else "--" for _, key in cols) + " |")
+    return lines
+
+
+def day_text(conn, day):
+    """某一天的所有活動合在一起，手錶常把暖身、主課、緩和存成好幾筆"""
+    rows = conn.execute("SELECT * FROM workouts WHERE date(start_local) = ? ORDER BY start_local", (day,)).fetchall()
+    weekday = WEEKDAY_CHARS[date.fromisoformat(day).weekday()]
+    run_km = sum(r["distance_m"] or 0 for r in rows if r["type"] in RUN_TYPES) / 1000
+    lines = [f"【{day} 週{weekday} 的訓練】" + (f"共 {len(rows)} 筆，跑步合計 {run_km:.2f} km" if rows else "沒有活動紀錄")]
+    plan = plans_between(conn, day, day)
+    lines.append("當天課表：" + (plan_text(plan[0]) if plan else "沒有安排"))
+    for n, r in enumerate(rows, 1):
+        table = lap_table(ensure_laps(conn, r))
+        a = row_to_activity(r)
+        extra = [f"平均心率 {a['hr']}"] + [f"{name} {a[key]}{unit}" for name, key, unit in (
+            ("最高心率", "max_hr", ""), ("步頻", "cadence", " spm"), ("爬升", "elev", " m"), ("負荷", "load", "")) if a[key]]
+        lines += ["", f"第 {n} 筆 {a['date'][11:]} {a['type']}「{a['title']}」{a['dist']} km，時間 {a['time']}，"
+                      f"配速 {a['pace']}/km，" + "，".join(extra)]
+        if table:
+            lines += laps_text(table)
+        elif r["source"] == "garmin":
+            lines.append("（沒有每圈資料）")
+    return "\n".join(lines)
+
+
+@app.route("/api/claude/context", methods=["GET"])
+def claude_context():
+    today = date.today()
+    try:
+        day = date.fromisoformat(request.args.get("date") or today.isoformat()).isoformat()
+    except ValueError:
+        raise UserFacingError("日期格式錯誤")
+    conn = get_db()
+    upcoming = plans_between(conn, today.isoformat(), (today + timedelta(days=PLAN_DAYS - 1)).isoformat())
+    plan_lines = [f"- {p['date']} 週{WEEKDAY_CHARS[date.fromisoformat(p['date']).weekday()]} "
+                  f"{PLAN_KINDS[p['kind']]}：{plan_text(p)}" for p in upcoming]
+    text = "\n\n".join([
+        "以下是我的跑步數據。請先分析這天的訓練，再和我討論接下來的課表要不要調整。資料沒有的部分請直接說，不要猜。",
+        day_text(conn, day),
+        "【我的近況】\n" + build_context_text(),
+        f"【今天起 {PLAN_DAYS} 天的課表】\n" + ("\n".join(plan_lines) or "還沒有安排"),
+    ])
+    return jsonify({"date": day, "text": text})
+
+
 @app.route("/api/generate-plan", methods=["POST"])
 def generate_plan():
     """只產生預覽，使用者按「套用」才會存進課表"""

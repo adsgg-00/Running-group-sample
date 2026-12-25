@@ -305,7 +305,10 @@
                     </div>
 
                     <div class="r-card" id="activity-analysis" style="display: none;">
-                        <h5 class="fw-bold mb-3">活動分析</h5>
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h5 class="fw-bold mb-0">活動分析</h5>
+                            <button type="button" class="btn btn-r-primary px-3 text-nowrap" id="copy-claude-btn" onclick="copyForClaude()"><i class="fa-regular fa-copy me-2"></i>複製給 Claude</button>
+                        </div>
                         <div class="extra-stats mb-4" id="extra-stats"></div>
                         <div class="mb-4" id="laps-wrap" style="display: none;">
                             <div class="d-flex justify-content-between align-items-baseline mb-2">
@@ -594,6 +597,20 @@
                     <button type="button" class="btn btn-outline-secondary rounded-pill" data-bs-dismiss="modal">取消</button>
                     <button type="button" class="btn btn-r-primary px-4" onclick="savePlanModal()">儲存</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="claudeModal" tabindex="-1" aria-labelledby="claudeModalTitle" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-lg">
+            <div class="modal-content modal-content-dark shadow-lg">
+                <div class="modal-header border-bottom border-secondary"><h5 class="modal-title fw-bold" id="claudeModalTitle">複製給 Claude</h5><button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="關閉"></button></div>
+                <div class="modal-body">
+                    <p class="small mb-2" id="claude-status" role="status"></p>
+                    <textarea class="form-control" id="claude-text" rows="14" style="font-size: 0.8rem;" aria-label="要給 Claude 的內容"></textarea>
+                    <p class="small text-muted mt-2 mb-0">不包含 GPS 路線。活動名稱可能有行政區，不想分享的內容可以先刪掉再複製。</p>
+                </div>
+                <div class="modal-footer border-top border-secondary"><button type="button" class="btn btn-outline-secondary rounded-pill" data-bs-dismiss="modal">關閉</button><button type="button" class="btn btn-r-primary px-4" onclick="copyClaudeText()">複製</button></div>
             </div>
         </div>
     </div>
@@ -1258,6 +1275,35 @@
                 badge.querySelector('.lock-icon').remove();
                 badge.querySelector('.badge-desc').innerHTML = '<span class="text-success fw-bold"><i class="fa-solid fa-circle-check"></i> 成功解鎖！</span>';
             });
+        }
+
+        // 整理目前選取活動那一天的訓練和近況，貼給 Claude 討論
+        async function copyForClaude() {
+            const act = globalActivities.find(a => a.id === selectedActivityId);
+            if (!act) return;
+            const btn = document.getElementById('copy-claude-btn');
+            btn.disabled = true;
+            try {
+                const r = await api(`/api/claude/context?date=${act.date.slice(0, 10).replaceAll('/', '-')}`);
+                document.getElementById('claudeModalTitle').innerText = `複製給 Claude：${r.date} 的訓練`;
+                document.getElementById('claude-text').value = r.text;
+                bootstrap.Modal.getOrCreateInstance(document.getElementById('claudeModal')).show();
+                await copyClaudeText();
+            } catch (e) {
+                alert('整理失敗：' + e.message);
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function copyClaudeText() {
+            const status = document.getElementById('claude-status');
+            try {
+                await navigator.clipboard.writeText(document.getElementById('claude-text').value);
+                status.innerHTML = '<span class="text-success fw-bold"><i class="fa-solid fa-circle-check me-1"></i>已複製，到 Claude 貼上即可。</span>';
+            } catch (_) {   // 第一次整理較久時，瀏覽器可能不允許自動複製
+                status.innerText = '瀏覽器沒有允許自動複製，請按下方「複製」，或自己全選複製。';
+            }
         }
 
         // 每次打開視窗都預設今天，也不能選未來的日期
