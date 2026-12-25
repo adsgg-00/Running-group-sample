@@ -678,7 +678,7 @@ def stats():
         "daily": {"labels": day_labels, "data": [round(x, 2) for x in daily]},
         "weekly": {"labels": week_labels, "data": [round(x, 2) for x in weekly]},
         "this_week_km": round(weekly[-1], 2),
-        "total_km": round(total / 1000, 1),
+        "total_km": round(total / 1000, 2),  # 成就用這個判斷，只留一位小數會讓 99.95 提早變成 100
         "week": week_summary(get_db(), today),
     })
 

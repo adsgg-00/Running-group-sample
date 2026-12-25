@@ -537,17 +537,17 @@
                     <h6 class="fw-bold text-white mb-1">跑步狂熱</h6>
                     <p class="text-muted mb-0" style="font-size: 0.75rem;">連續登入並查看訓練計畫達 3 天</p>
                 </div>
-                <div class="achievement-badge locked" id="badge-half-marathon">
-                    <i class="fa-solid fa-lock lock-icon" id="badge-lock-icon"></i>
-                    <i class="fa-solid fa-medal fa-3x mb-3" id="badge-medal-icon" style="color: #ffd700;"></i>
+                <div class="achievement-badge locked" id="badge-half-marathon" data-total-km="30">
+                    <i class="fa-solid fa-lock lock-icon"></i>
+                    <i class="fa-solid fa-medal fa-3x mb-3" style="color: #ffd700;"></i>
                     <h6 class="fw-bold text-white mb-1">初階半馬跑者</h6>
-                    <p class="text-muted mb-0" style="font-size: 0.75rem;" id="badge-desc">總跑量突破 30 KM 解鎖</p>
+                    <p class="text-muted mb-0 badge-desc" style="font-size: 0.75rem;">總跑量達 30 KM 解鎖</p>
                 </div>
-                <div class="achievement-badge locked">
+                <div class="achievement-badge locked" id="badge-hundred-km" data-total-km="100">
                     <i class="fa-solid fa-lock lock-icon"></i>
                     <i class="fa-solid fa-trophy fa-3x mb-3" style="color: #c0c0c0;"></i>
                     <h6 class="fw-bold text-white mb-1">百里足跡</h6>
-                    <p class="text-muted mb-0" style="font-size: 0.75rem;">總計累積跑量達 100 KM</p>
+                    <p class="text-muted mb-0 badge-desc" style="font-size: 0.75rem;">總跑量達 100 KM 解鎖</p>
                 </div>
             </div>
         </div>
@@ -905,7 +905,7 @@
         // ==========================================
         // 4. 載入全部資料、同步 Garmin
         // ==========================================
-        let currentWeeklyMileage = 0;
+        let totalMileage = 0;   // 所有跑步活動的總跑量 (KM)
 
         const WEEK_KINDS = {
             easy: ['輕', '輕鬆跑'], moderate: ['中', '中強度'], hard: ['強', '高強度'], long: ['長', '長距離'],
@@ -970,7 +970,7 @@
 
             chartData['7days'] = stats.daily;
             chartData['12weeks'] = stats.weekly;
-            currentWeeklyMileage = stats.this_week_km;
+            totalMileage = stats.total_km;
             updateChartData();
             renderWeek(stats.week);
             checkAchievements();
@@ -1224,13 +1224,12 @@
         // 6. 成就與手動功能
         // ==========================================
         function checkAchievements() {
-            if (currentWeeklyMileage >= 30) {
-                const badge = document.getElementById('badge-half-marathon'), lockIcon = document.getElementById('badge-lock-icon'), desc = document.getElementById('badge-desc');
-                if (badge.classList.contains('locked')) {
-                    badge.classList.remove('locked'); badge.classList.add('unlocked', 'animate__animated', 'animate__tada');
-                    if (lockIcon) lockIcon.remove(); desc.innerHTML = '<span class="text-success fw-bold"><i class="fa-solid fa-circle-check"></i> 成功解鎖！</span>';
-                }
-            }
+            document.querySelectorAll('.achievement-badge.locked[data-total-km]').forEach(badge => {
+                if (totalMileage < Number(badge.dataset.totalKm)) return;
+                badge.classList.remove('locked'); badge.classList.add('unlocked', 'animate__animated', 'animate__tada');
+                badge.querySelector('.lock-icon').remove();
+                badge.querySelector('.badge-desc').innerHTML = '<span class="text-success fw-bold"><i class="fa-solid fa-circle-check"></i> 成功解鎖！</span>';
+            });
         }
 
         async function saveManualRun() {
