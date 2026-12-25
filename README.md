@@ -36,7 +36,7 @@ Garmin 手錶 → Garmin Connect → intervals.icu ⇄ Flask 後端（app.py）�
 ```
 
 - **前端**：HTML／CSS／JavaScript（`index.html`、`challenge.html`）
-- **後端**：Python Flask，提供 RESTful API
+- **後端**：Python Flask，提供網頁與 RESTful API
 - **資料庫**：SQLite（`running.db`，啟動時自動建立）
 - **外部服務**：intervals.icu API（Garmin 資料讀取與課表回寫）、Groq API（大型語言模型）
 
@@ -48,7 +48,7 @@ Garmin 手錶 → Garmin Connect → intervals.icu ⇄ Flask 後端（app.py）�
 
 ## 使用技術
 
-`Python` `Flask` `Flask-CORS` `SQLite` `RESTful API` `JavaScript` `HTML/CSS` `intervals.icu API` `Groq API (LLM)` `Git`
+`Python` `Flask` `SQLite` `RESTful API` `JavaScript` `HTML/CSS` `intervals.icu API` `Groq API (LLM)` `Git`
 
 ## 主要 API
 
@@ -82,7 +82,7 @@ Copy-Item env.example .env
 .\venv\Scripts\python.exe app.py
 ```
 
-接著用瀏覽器開啟 `index.html`，按「前往儀表板」，再到「活動紀錄」按「同步 Garmin」。
+接著用瀏覽器開啟 `http://127.0.0.1:5000`（不要直接雙擊 HTML 檔），按「前往儀表板」，再到「活動紀錄」按「同步 Garmin」。
 
 ### `.env` 設定
 
