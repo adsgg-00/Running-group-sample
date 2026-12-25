@@ -427,14 +427,31 @@ def list_workouts():
     return jsonify([row_to_activity(r) for r in rows])
 
 
+# 手動新增的合理範圍（下限含、上限不含），challenge.html 的 saveManualRun 要用相同數字
+MANUAL_KM = (0.01, 1000)
+MANUAL_MINUTES = (1, 10080)  # 7 天
+
+
+def number_in_range(value, low, high):
+    """轉成數字並檢查範圍；不是數字、nan、inf 都回傳 None"""
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if low <= value < high else None  # nan 的比較一律是 False
+
+
 @app.route("/api/workouts", methods=["POST"])
 def add_manual_workout():
-    data = request.get_json() or {}
-    try:
-        dist_km = float(data.get("dist"))
-        minutes = float(data.get("minutes"))
-    except (TypeError, ValueError):
+    data = request.get_json()
+    if not isinstance(data, dict):
         raise UserFacingError("請填寫距離與時間")
+    dist_km = number_in_range(data.get("dist"), *MANUAL_KM)
+    if dist_km is None:
+        raise UserFacingError("距離必須是 0.01 以上、未滿 1000 的數字（公里）")
+    minutes = number_in_range(data.get("minutes"), *MANUAL_MINUTES)
+    if minutes is None:
+        raise UserFacingError("時間必須是 1 以上、未滿 10080 的數字（分鐘）")
     now = datetime.now()
     wid = f"manual_{now.strftime('%Y%m%d%H%M%S%f')}"
     conn = get_db()

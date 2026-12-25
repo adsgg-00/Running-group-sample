@@ -594,8 +594,8 @@
                     <form id="manualRunForm">
                         <div class="mb-3"><label class="form-label text-white small fw-bold">活動標題</label><input type="text" class="form-control" id="inputTitle" placeholder="例如：夜跑、輕鬆跑" value="大安夜跑"></div>
                         <div class="row">
-                            <div class="col-6 mb-3"><label class="form-label text-white small fw-bold">總距離 (KM)</label><input type="number" step="0.01" class="form-control" id="inputDist" placeholder="0.00" required></div>
-                            <div class="col-6 mb-3"><label class="form-label text-white small fw-bold">總時間 (分鐘)</label><input type="number" class="form-control" id="inputTime" placeholder="例如: 45" required></div>
+                            <div class="col-6 mb-3"><label class="form-label text-white small fw-bold">總距離 (KM)</label><input type="number" step="0.01" min="0.01" class="form-control" id="inputDist" placeholder="0.00" required></div>
+                            <div class="col-6 mb-3"><label class="form-label text-white small fw-bold">總時間 (分鐘)</label><input type="number" min="1" class="form-control" id="inputTime" placeholder="例如: 45" required></div>
                         </div>
                     </form>
                 </div>
@@ -1237,7 +1237,9 @@
             const title = document.getElementById('inputTitle').value;
             const dist = parseFloat(document.getElementById('inputDist').value);
             const minutes = parseFloat(document.getElementById('inputTime').value);
-            if (!dist || !minutes) { alert('請填寫距離與時間！'); return; }
+            // 範圍要和 app.py 的 MANUAL_KM、MANUAL_MINUTES 相同；nan 的比較一律是 false，所以也會被擋下
+            if (!(dist >= 0.01 && dist < 1000)) { alert('距離必須是 0.01 以上、未滿 1000 的數字（公里）'); return; }
+            if (!(minutes >= 1 && minutes < 10080)) { alert('時間必須是 1 以上、未滿 10080 的數字（分鐘）'); return; }
             try {
                 await api('/api/workouts', { method: 'POST', body: JSON.stringify({ title, dist, minutes }) });
                 bootstrap.Modal.getInstance(document.getElementById('addRunModal')).hide();
