@@ -126,6 +126,11 @@
         .record-list-item { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid rgba(255,255,255,0.05); transition: background 0.2s; cursor: pointer; }
         .record-list-item:hover { background-color: rgba(255,255,255,0.08); border-radius: 12px; }
 
+        .laps-scroll { overflow-x: auto; }
+        .laps-table { width: 100%; font-size: 0.9rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .laps-table th { color: var(--text-muted); font-weight: 600; font-size: 0.75rem; }
+        .laps-table th, .laps-table td { padding: 8px 12px; text-align: right; border-bottom: 1px solid rgba(255,255,255,0.06); }
+        .laps-table th:first-child, .laps-table td:first-child { text-align: left; padding-left: 0; }
         .badge-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 20px; }
         .achievement-badge { background-color: var(--card-dark); border-radius: 20px; padding: 20px; text-align: center; border: 1px solid rgba(255,255,255,0.05); transition: 0.3s; position: relative; }
         .achievement-badge.locked { opacity: 0.4; filter: grayscale(1); }
@@ -302,6 +307,13 @@
                     <div class="r-card" id="activity-analysis" style="display: none;">
                         <h5 class="fw-bold mb-3">活動分析</h5>
                         <div class="extra-stats mb-4" id="extra-stats"></div>
+                        <div class="mb-4" id="laps-wrap" style="display: none;">
+                            <div class="d-flex justify-content-between align-items-baseline mb-2">
+                                <div class="chart-title mb-0"><i class="fa-solid fa-stopwatch me-2 text-warning"></i><span id="laps-title">每圈資料</span></div>
+                                <span class="small text-muted" id="laps-source"></span>
+                            </div>
+                            <div class="laps-scroll"><table class="laps-table" id="laps-table"></table></div>
+                        </div>
                         <div class="row g-4" id="stream-charts">
                             <div class="col-lg-6" id="wrap-hr"><div class="chart-title"><i class="fa-solid fa-heart-pulse me-2 text-danger"></i>心率 (bpm)</div><div class="stream-box"><canvas id="hrChart"></canvas></div></div>
                             <div class="col-lg-6" id="wrap-pace"><div class="chart-title"><i class="fa-solid fa-gauge-high me-2 text-success"></i>配速 (/km)</div><div class="stream-box"><canvas id="paceChart"></canvas></div></div>
@@ -869,7 +881,22 @@
             });
         }
 
+        // 每圈資料：後端已經整理好，間歇時快跑和後面的休息在同一列
+        function renderLaps(laps) {
+            document.getElementById('laps-wrap').style.display = laps ? '' : 'none';
+            if (!laps) return;
+            document.getElementById('laps-title').innerText = laps.interval ? `間歇 ${laps.reps} 趟` : '每圈資料';
+            document.getElementById('laps-source').innerText = laps.source_label;
+            const cols = [[laps.interval ? '趟' : '圈', 'label'], ['距離 km', 'dist'], ['時間', 'time'], ['配速 /km', 'pace'],
+                ...(laps.interval ? [] : [['平均心率', 'avg_hr']]), ['最高心率', 'max_hr'], ['步頻', 'cadence'],
+                ...(laps.interval ? [['休息', 'rest'], ['休息後心率', 'rest_end_hr']] : [])];
+            document.getElementById('laps-table').innerHTML =
+                `<thead><tr>${cols.map(([name]) => `<th>${name}</th>`).join('')}</tr></thead>
+                 <tbody>${laps.rows.map(r => `<tr>${cols.map(([, key]) => `<td>${esc(r[key] ?? '--')}</td>`).join('')}</tr>`).join('')}</tbody>`;
+        }
+
         function renderAnalysis(act, detail, loading) {
+            renderLaps(detail && detail.laps);
             document.getElementById('activity-analysis').style.display = 'block';
             const items = [
                 ['步頻', act.cadence, 'spm'], ['最大心率', act.max_hr, 'bpm'], ['總爬升', act.elev, 'm'],
