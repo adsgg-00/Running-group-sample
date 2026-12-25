@@ -1,6 +1,7 @@
 import os
 import io
 import csv
+import gzip
 import json
 import re
 import sqlite3
@@ -13,6 +14,7 @@ import requests
 from flask import Flask, abort, jsonify, request, g, send_from_directory
 from werkzeug.exceptions import HTTPException
 from dotenv import load_dotenv
+from garmin_fit_sdk import Decoder, Stream
 from groq import Groq
 
 # ==========================================
@@ -123,7 +125,8 @@ def init_db():
                          ("calories", "REAL"),
                          ("intensity", "REAL"),       # intervals.icu 強度 %（相對乳酸閾值心率）
                          ("hr_zones_json", "TEXT"),   # {"times": 各區間秒數, "bounds": 區間上限心率}
-                         ("detail_json", "TEXT")),    # 軌跡、心率/步頻/配速曲線快取，第一次點開才抓
+                         ("detail_json", "TEXT"),     # 軌跡、心率/步頻/配速曲線快取，第一次點開才抓
+                         ("laps_json", "TEXT")),      # 每圈資料快取：{"source": ..., "laps": [...]}
             "wellness": (("steps", "INTEGER"),),
             "planned_workouts": (("synced_at", "TEXT"),),  # 最後一次傳到 intervals.icu 的時間
         }
@@ -535,6 +538,160 @@ def fetch_activity_detail(row):
     return {"route": points, "streams": streams, "hr_zones": hr_zones}, isinstance(act, dict)
 
 
+# ==========================================
+# 每圈資料：優先讀原始 FIT 檔裡手錶記的圈，讀不到才用 intervals.icu 自動切的分段
+# （intervals.icu 會自己重新判斷起跑和結束點，200m 這種短間歇會差好幾秒）
+# ==========================================
+def fetch_original_file(icu_id):
+    """下載手錶上傳的原始檔；沒有原始檔（404）回傳 None，其他錯誤往上丟"""
+    res = requests.get(f"{ICU_BASE}/activity/{icu_id}/file", auth=("API_KEY", INTERVALS_API_KEY), timeout=60)
+    if res.status_code == 404:
+        return None
+    res.raise_for_status()
+    data = res.content
+    return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+
+
+def parse_fit_laps(data, activity_type):
+    """FIT 原始檔 → {"source": "watch" 手錶計圈 / "km" 每公里, "laps": [...]}；不是 FIT 或沒有圈時回傳 None"""
+    if not data or data[8:12] != b".FIT":
+        return None  # 原始檔也可能是 tcx、gpx
+    messages, errors = Decoder(Stream.from_byte_array(bytearray(data))).read()
+    if errors:
+        print(f"FIT 檔解析不完整：{errors[0]}")
+    records = [r for r in messages.get("record_mesgs", []) if r.get("timestamp")]
+
+    def spm(rpm, fraction=0):
+        return run_cadence(activity_type, rpm + (fraction or 0)) if rpm else None
+
+    laps = []
+    for m in messages.get("lap_mesgs", []):
+        start, seconds, dist = m.get("start_time"), m.get("total_timer_time"), m.get("total_distance") or 0
+        if not start or not seconds or (seconds < 3 and dist < 20):
+            continue  # 結束時多按到一下的空圈
+        end = start + timedelta(seconds=m.get("total_elapsed_time") or seconds)
+        hrs = [r["heart_rate"] for r in records if start <= r["timestamp"] <= end and r.get("heart_rate")]
+        laps.append({"seconds": seconds, "distance_m": dist,
+                     "avg_hr": m.get("avg_heart_rate"), "max_hr": m.get("max_heart_rate"),
+                     "end_hr": hrs[-1] if hrs else None,
+                     "cadence": spm(m.get("avg_cadence"), m.get("avg_fractional_cadence"))})
+    if len(laps) > 1:
+        return {"source": "watch", "laps": laps}
+    laps = km_splits(records, spm)
+    return {"source": "km", "laps": laps} if laps else None
+
+
+def km_splits(records, spm):
+    """沒有按圈的活動，用逐點資料切成每公里一段，最後不滿一公里的自成一段"""
+    points = [r for r in records if r.get("distance") is not None]
+    splits, cur = [], None
+    for prev, r in zip(points, points[1:]):
+        if cur is None:
+            cur = {"seconds": 0, "distance_m": 0, "hr": [], "cad": []}
+        gap = (r["timestamp"] - prev["timestamp"]).total_seconds()
+        step = r["distance"] - prev["distance"]
+        if gap > 15 and step < 5:
+            gap = 0  # 按了暫停
+        cur["seconds"] += gap
+        cur["distance_m"] += step
+        cur["hr"] += [r["heart_rate"]] if r.get("heart_rate") else []
+        cur["cad"] += [r["cadence"]] if r.get("cadence") else []
+        if r["distance"] - points[0]["distance"] >= (len(splits) + 1) * 1000:
+            splits.append(cur)
+            cur = None
+    if cur and cur["distance_m"] >= 50:
+        splits.append(cur)
+
+    def avg(values):
+        return sum(values) / len(values) if values else None
+    return [{"seconds": s["seconds"], "distance_m": s["distance_m"], "avg_hr": avg(s["hr"]),
+             "max_hr": max(s["hr"], default=None), "end_hr": s["hr"][-1] if s["hr"] else None,
+             "cadence": spm(avg(s["cad"]))} for s in splits if s["seconds"]]
+
+
+def icu_auto_laps(icu_id, activity_type):
+    act = icu_get(f"/activity/{icu_id}", {"intervals": "true"})
+    laps = [{"seconds": i.get("elapsed_time") or i.get("moving_time"), "distance_m": i.get("distance") or 0,
+             "avg_hr": i.get("average_heartrate"), "max_hr": i.get("max_heartrate"), "end_hr": None,
+             "cadence": run_cadence(activity_type, i.get("average_cadence"))}
+            for i in (act.get("icu_intervals") or [])]
+    return {"source": "auto", "laps": [lap for lap in laps if lap["seconds"]]}
+
+
+def ensure_laps(conn, row):
+    """取得每圈原始資料並快取；暫時抓不到時回傳 None 且不快取，下次再試"""
+    if row["laps_json"]:
+        return json.loads(row["laps_json"])
+    if row["source"] != "garmin" or not row["icu_id"] or not INTERVALS_API_KEY:
+        return None
+    try:
+        raw = parse_fit_laps(fetch_original_file(row["icu_id"]), row["type"]) \
+            or icu_auto_laps(row["icu_id"], row["type"])
+    except Exception as e:  # 每圈資料是附加資訊，失敗不能影響活動的其他內容
+        print(f"每圈資料讀取失敗（{row['id']}）：{type(e).__name__}: {e}")
+        return None
+    conn.execute("UPDATE workouts SET laps_json = ? WHERE id = ?", (json.dumps(raw), row["id"]))
+    conn.commit()
+    return raw
+
+
+LAP_SOURCES = {"watch": "手錶計圈", "km": "每公里", "auto": "intervals.icu 自動分段，和手錶按圈可能差幾秒"}
+
+
+def fmt_lap_time(seconds):
+    if seconds >= 180:
+        return fmt_duration(round(seconds))
+    tenths = round(seconds * 10)  # 短間歇才需要看到 0.1 秒
+    m, s = divmod(tenths, 600)
+    return f"{m}:{s / 10:04.1f}" if m else f"{s / 10:.1f}"
+
+
+def find_work_laps(laps):
+    """找出間歇的快跑圈：速度明顯分成快慢兩群，而且快跑之間有休息。不是間歇就回傳 None"""
+    # 比 8'20"/km 慢的都當成一樣慢，走路和站著休息的差別不重要
+    speeds = [max(lap["distance_m"] / lap["seconds"], 2.0) for lap in laps]
+    ranked = sorted(speeds)
+    ratio, cut = max(((b / a, b) for a, b in zip(ranked, ranked[1:])), default=(1, 0))
+    if ratio < 1.25:
+        return None
+    work = [i for i, v in enumerate(speeds) if v >= cut]
+    return work if len(work) >= 2 and work[-1] - work[0] >= len(work) else None
+
+
+def lap_table(raw):
+    """每圈原始資料 → 給網頁和 Claude 用的表格。間歇時把快跑和後面的休息放在同一列"""
+    laps = (raw or {}).get("laps") or []
+    if len(laps) < 2:
+        return None
+
+    def whole(v):
+        return round(v) if v else None
+
+    def row(label, lap):
+        return {"label": label, "dist": f"{lap['distance_m'] / 1000:.2f}", "time": fmt_lap_time(lap["seconds"]),
+                "pace": fmt_pace(lap["distance_m"], lap["seconds"]), "avg_hr": whole(lap["avg_hr"]),
+                "max_hr": whole(lap["max_hr"]), "cadence": whole(lap["cadence"]), "rest": None, "rest_end_hr": None}
+
+    base = {"source": raw["source"], "source_label": LAP_SOURCES[raw["source"]]}
+    work = find_work_laps(laps)
+    if not work:
+        return {**base, "interval": False, "reps": 0, "rows": [row(str(i + 1), lap) for i, lap in enumerate(laps)]}
+
+    rows = [row("暖身", lap) for lap in laps[:work[0]]]
+    for n, i in enumerate(work):
+        r = row(str(n + 1), laps[i])
+        rests = laps[i + 1:work[n + 1]] if n + 1 < len(work) else []
+        if rests:
+            r["rest"] = fmt_lap_time(sum(lap["seconds"] for lap in rests))
+            r["rest_end_hr"] = whole(rests[-1]["end_hr"])
+        # 短間歇的心率反應比較慢，最高點常出現在剛停下來時，所以連後面那圈一起看
+        after = laps[i + 1:i + 2] if i + 1 not in work else []
+        r["max_hr"] = whole(max((lap["max_hr"] or 0 for lap in [laps[i], *after]), default=0))
+        rows.append(r)
+    rows += [row("緩和", lap) for lap in laps[work[-1] + 1:]]
+    return {**base, "interval": True, "reps": len(work), "rows": rows}
+
+
 @app.route("/api/workouts/<wid>/detail", methods=["GET"])
 def workout_detail(wid):
     conn = get_db()
@@ -552,7 +709,7 @@ def workout_detail(wid):
         row = conn.execute("SELECT * FROM workouts WHERE id = ?", (wid,)).fetchone()
     else:
         detail = {"route": [], "streams": None, "hr_zones": None}
-    return jsonify({**detail, "activity": row_to_activity(row)})
+    return jsonify({**detail, "activity": row_to_activity(row), "laps": lap_table(ensure_laps(conn, row))})
 
 
 # ==========================================
