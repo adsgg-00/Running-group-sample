@@ -20,6 +20,7 @@
 | **活動紀錄** | 活動列表與單筆詳細資料；支援手動新增與 Garmin CSV 匯入 |
 | **每圈與間歇分析** | 讀取手錶原始 FIT 檔的計圈，自動辨識間歇，列出每趟配速、心率、步頻與休息 |
 | **複製給 Claude** | 將當天訓練、近況與課表整理成文字，貼到 Claude 討論 |
+| **貼上 Claude 課表** | 把和 Claude 討論好的課表貼回網站，檢查、預覽後套用，再傳到手錶 |
 | **每日感受紀錄** | 記錄當天主觀狀態，作為 AI 判斷依據 |
 | **AI 每日教練** | 綜合近期訓練、恢復數據與主觀感受，產生今日訓練建議 |
 | **AI 課表生成** | 依近 4 週跑量與恢復狀況，產生個人化訓練課表 |
@@ -66,6 +67,7 @@ Garmin 手錶 → Garmin Connect → intervals.icu ⇄ Flask 後端（app.py）�
 | POST | `/api/coach/today` | AI 每日教練建議 |
 | POST | `/api/generate-plan` | AI 產生訓練課表 |
 | GET／POST | `/api/plan`、`/api/plan/workouts` | 查詢／新增課表 |
+| POST | `/api/plan/parse` | 檢查貼上的課表並回傳預覽（不儲存） |
 | POST | `/api/plan/sync` | 將課表同步到手錶 |
 | GET | `/api/health` | 系統狀態檢查 |
 
