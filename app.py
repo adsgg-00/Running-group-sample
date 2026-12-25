@@ -453,12 +453,18 @@ def add_manual_workout():
     if minutes is None:
         raise UserFacingError("時間必須是 1 以上、未滿 10080 的數字（分鐘）")
     now = datetime.now()
+    try:
+        day = date.fromisoformat(str(data.get("date") or now.date().isoformat()))
+    except ValueError:
+        raise UserFacingError("日期格式錯誤")
+    if day > now.date():
+        raise UserFacingError("日期不能晚於今天")
     wid = f"manual_{now.strftime('%Y%m%d%H%M%S%f')}"
     conn = get_db()
     conn.execute("""
         INSERT INTO workouts (id, source, start_local, title, type, distance_m, moving_s)
         VALUES (?, 'manual', ?, ?, 'Run', ?, ?)
-    """, (wid, data.get("start_local") or now.isoformat(timespec="seconds"),
+    """, (wid, datetime.combine(day, now.time()).isoformat(timespec="seconds"),  # 只選日期，時刻用新增當下
           data.get("title") or "手動紀錄", dist_km * 1000, int(minutes * 60)))
     conn.commit()
     return jsonify({"id": wid}), 201
